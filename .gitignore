@@ -1,0 +1,39 @@
+# Build outputs
+bin/
+dist/
+*.test
+*.out
+coverage.out
+coverage.txt
+
+# Frontend generated output
+frontend/node_modules/
+frontend/dist/
+
+# Task cache
+.task/
+
+# OS files
+.DS_Store
+
+# Editor/IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Release archives
+release/
+*.zip
+*.tar.gz
+*.tgz
+*.dmg

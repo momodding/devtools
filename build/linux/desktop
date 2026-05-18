@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=My Product
+Comment=A devtools-wails-ref application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/devtools-wails-ref %u
+Terminal=false
+Type=Application
+Icon=devtools-wails-ref
+Categories=Utility;
+StartupWMClass=devtools-wails-ref
+
+ 
