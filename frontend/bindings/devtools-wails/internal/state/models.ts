@@ -14,6 +14,7 @@ export class Snapshot {
     "sshConfigs": model$0.SshConfig[];
     "sshRuntime": model$0.SshRuntimeStatus;
     "totpSnapshots": TotpSnapshot[];
+    "screenCapturePermissionGranted": boolean;
     "copilot": model$0.CopilotState;
     "aiProviders": model$0.AIProviderState[];
     "supportedAIProviders": model$0.AISupportedProvider[];
@@ -32,6 +33,9 @@ export class Snapshot {
         }
         if (!("totpSnapshots" in $$source)) {
             this["totpSnapshots"] = [];
+        }
+        if (!("screenCapturePermissionGranted" in $$source)) {
+            this["screenCapturePermissionGranted"] = false;
         }
         if (!("copilot" in $$source)) {
             this["copilot"] = (new model$0.CopilotState());
@@ -57,10 +61,10 @@ export class Snapshot {
         const $$createField1_0 = $$createType3;
         const $$createField2_0 = $$createType4;
         const $$createField3_0 = $$createType6;
-        const $$createField4_0 = $$createType7;
-        const $$createField5_0 = $$createType9;
-        const $$createField6_0 = $$createType11;
-        const $$createField7_0 = $$createType12;
+        const $$createField5_0 = $$createType7;
+        const $$createField6_0 = $$createType9;
+        const $$createField7_0 = $$createType11;
+        const $$createField8_0 = $$createType12;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("accounts" in $$parsedSource) {
             $$parsedSource["accounts"] = $$createField0_0($$parsedSource["accounts"]);
@@ -75,16 +79,16 @@ export class Snapshot {
             $$parsedSource["totpSnapshots"] = $$createField3_0($$parsedSource["totpSnapshots"]);
         }
         if ("copilot" in $$parsedSource) {
-            $$parsedSource["copilot"] = $$createField4_0($$parsedSource["copilot"]);
+            $$parsedSource["copilot"] = $$createField5_0($$parsedSource["copilot"]);
         }
         if ("aiProviders" in $$parsedSource) {
-            $$parsedSource["aiProviders"] = $$createField5_0($$parsedSource["aiProviders"]);
+            $$parsedSource["aiProviders"] = $$createField6_0($$parsedSource["aiProviders"]);
         }
         if ("supportedAIProviders" in $$parsedSource) {
-            $$parsedSource["supportedAIProviders"] = $$createField6_0($$parsedSource["supportedAIProviders"]);
+            $$parsedSource["supportedAIProviders"] = $$createField7_0($$parsedSource["supportedAIProviders"]);
         }
         if ("settings" in $$parsedSource) {
-            $$parsedSource["settings"] = $$createField7_0($$parsedSource["settings"]);
+            $$parsedSource["settings"] = $$createField8_0($$parsedSource["settings"]);
         }
         return new Snapshot($$parsedSource as Partial<Snapshot>);
     }

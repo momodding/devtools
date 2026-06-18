@@ -19,7 +19,7 @@ import {
   StartAIProviderLogin,
   UpsertSshConfig,
 } from '../bindings/devtools-wails/app'
-import { CloseAction, Terminal, type AIProviderState, type AISupportedProvider } from '../bindings/devtools-wails/internal/model/models'
+import { AIProviderStatus, CloseAction, Terminal, type AIProviderState, type AISupportedProvider } from '../bindings/devtools-wails/internal/model/models'
 import type { Snapshot as AppSnapshot } from '../bindings/devtools-wails/internal/state/models'
 
 type Tab = 'totp' | 'copilot' | 'ssh' | 'settings'
@@ -123,6 +123,7 @@ export default function App() {
   const sshRuntime = snap?.sshRuntime
   const sshReady = Boolean(sshRuntime?.ready)
 
+  const screenCapturePermissionGranted = snap?.screenCapturePermissionGranted === true
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -200,7 +201,8 @@ export default function App() {
                   await CaptureScreenAndAddAccount()
                   await refresh()
                 })}
-                disabled={busy}
+                disabled={busy || !screenCapturePermissionGranted}
+                title={!screenCapturePermissionGranted ? 'Requires macOS screen capture permission' : undefined}
               >
                 Screen Capture
               </button>
@@ -293,6 +295,9 @@ export default function App() {
             {providers.map((provider) => {
               const isCopilot = provider.providerId === 'copilot'
               const flow = provider.loginFlow
+              const canSignOut = provider.status === AIProviderStatus.AIProviderReady || provider.status === AIProviderStatus.AIProviderFetching
+              const removeOrSignOutLabel = canSignOut ? 'Sign Out' : 'Remove'
+              const removeOrSignOutAction = canSignOut ? 'Signing out' : 'Removing'
               return (
                 <article className="card provider-card" key={provider.id}>
                   <div className="card-head">
@@ -376,23 +381,25 @@ export default function App() {
                   )}
 
                   <div className="row-actions">
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => runAction(`Starting ${provider.name} login`, async () => {
-                        const started = await StartAIProviderLogin(provider.id)
-                        if (started.method === 'DEVICE_CODE') {
-                          const openURL = started.verificationUriComplete || started.verificationUri
-                          if (openURL) await OpenExternalURL(openURL)
-                        } else if (started.startUrl) {
-                          await OpenExternalURL(started.startUrl)
-                        }
-                        await refresh()
-                      })}
-                    >
-                      {isCopilot ? 'Login with GitHub' : 'Connect'}
-                    </button>
+                    {!canSignOut && (
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => runAction(`Starting ${provider.name} login`, async () => {
+                          const started = await StartAIProviderLogin(provider.id)
+                          if (started.method === 'DEVICE_CODE') {
+                            const openURL = started.verificationUriComplete || started.verificationUri
+                            if (openURL) await OpenExternalURL(openURL)
+                          } else if (started.startUrl) {
+                            await OpenExternalURL(started.startUrl)
+                          }
+                          await refresh()
+                        })}
+                      >
+                        {isCopilot ? 'Login with GitHub' : 'Connect'}
+                      </button>
+                    )}
                     <button
                       className="btn ghost"
                       type="button"
@@ -406,13 +413,13 @@ export default function App() {
                     <button
                       className="btn danger"
                       type="button"
-                      onClick={() => runAction(`Signing out ${provider.name}`, async () => {
+                      onClick={() => runAction(`${removeOrSignOutAction} ${provider.name}`, async () => {
                         await SignOutAIProvider(provider.id)
                         await refresh()
                       })}
                       disabled={busy}
                     >
-                      Sign Out
+                      {removeOrSignOutLabel}
                     </button>
                   </div>
 

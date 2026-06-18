@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -39,7 +38,11 @@ func FetchClaudeUsage(ctx context.Context, token OAuthToken) (ClaudeUsageResult,
 		return ClaudeUsageResult{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ClaudeUsageResult{}, fmt.Errorf("claude usage HTTP %d", resp.StatusCode)
+		return ClaudeUsageResult{}, HTTPStatusError{
+			Operation: "claude usage",
+			Status:    resp.StatusCode,
+			Body:      string(body),
+		}
 	}
 	return ParseClaudeUsageJSON(body)
 }

@@ -20,6 +20,19 @@ import (
 )
 
 var HTTPClient = &http.Client{Timeout: 20 * time.Second}
+type HTTPStatusError struct {
+	Operation string
+	Status    int
+	Body      string
+}
+
+func (e HTTPStatusError) Error() string {
+	if body := strings.TrimSpace(e.Body); body != "" {
+		return fmt.Sprintf("%s failed: HTTP %d: %s", e.Operation, e.Status, body)
+	}
+	return fmt.Sprintf("%s failed: HTTP %d", e.Operation, e.Status)
+}
+
 
 type OAuthToken struct {
 	AccessToken  string `json:"access_token"`
@@ -280,7 +293,11 @@ func RefreshToken(ctx context.Context, cfg ProviderConfig, token OAuthToken) (OA
 		return OAuthToken{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return OAuthToken{}, fmt.Errorf("oauth refresh failed: HTTP %d", resp.StatusCode)
+		return OAuthToken{}, HTTPStatusError{
+			Operation: "oauth refresh",
+			Status:    resp.StatusCode,
+			Body:      string(payload),
+		}
 	}
 	var body struct {
 		AccessToken  string `json:"access_token"`
@@ -311,6 +328,25 @@ func RefreshToken(ctx context.Context, cfg ProviderConfig, token OAuthToken) (OA
 	}
 	return next, nil
 }
+func IsInvalidSessionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr HTTPStatusError
+	if errors.As(err, &statusErr) {
+		if statusErr.Status == http.StatusUnauthorized || statusErr.Status == http.StatusForbidden {
+			return true
+		}
+		if statusErr.Operation == "oauth refresh" && statusErr.Status == http.StatusBadRequest {
+			body := strings.ToLower(statusErr.Body)
+			if strings.Contains(body, "invalid_grant") || strings.Contains(body, "invalid refresh token") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 
 func NormalizeWindow(key, label string, used, total float64, resetAt string, unlimited bool) model.AIQuotaWindow {
 	w := model.AIQuotaWindow{Key: key, Label: label, ResetAtISO: strings.TrimSpace(resetAt), Unlimited: unlimited}

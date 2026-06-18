@@ -3,7 +3,9 @@
 package storage
 
 import (
+	"errors"
 	"os/exec"
+	"strings"
 )
 
 func keychainSave(service, account string, secret []byte) error {
@@ -23,5 +25,15 @@ func keychainLoad(service, account string) ([]byte, error) {
 }
 
 func keychainDelete(service, account string) error {
-	return exec.Command("security", "delete-generic-password", "-a", account, "-s", service).Run()
+	out, err := exec.Command("security", "delete-generic-password", "-a", account, "-s", service).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if exitErr.ExitCode() == 44 || strings.Contains(strings.ToLower(string(out)), "could not be found in the keychain") {
+			return nil
+		}
+	}
+	return err
 }

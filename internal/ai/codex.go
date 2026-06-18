@@ -3,7 +3,6 @@ package ai
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -40,7 +39,11 @@ func FetchCodexUsage(ctx context.Context, token OAuthToken) (CodexUsageResult, e
 		return CodexUsageResult{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return CodexUsageResult{}, fmt.Errorf("codex usage HTTP %d", resp.StatusCode)
+		return CodexUsageResult{}, HTTPStatusError{
+			Operation: "codex usage",
+			Status:    resp.StatusCode,
+			Body:      string(body),
+		}
 	}
 	return ParseCodexUsageJSON(body)
 }

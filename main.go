@@ -1,16 +1,14 @@
 package main
 
 import (
+	"devtools-wails/internal/ssh"
+	"devtools-wails/internal/storage"
 	"embed"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"strings"
-	"time"
-
-	"devtools-wails/internal/ssh"
-	"devtools-wails/internal/storage"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -41,45 +39,14 @@ func main() {
 	tray.SetLabel("DevTools")
 	tray.AttachWindow(popup)
 
-	rebuildTrayMenu := func() {
-		s := backend.Snapshot()
-		menu := application.NewMenu()
-		for _, snap := range s.TotpSnapshots {
-			accountID := snap.Account.ID
-			code := snap.Code
-			label := snap.Account.Issuer
-			if label == "" {
-				label = snap.Account.Label
-			}
-			menu.Add(label + "  " + code).OnClick(func(*application.Context) {
-				if code == "" || code == "------" {
-					return
-				}
-				app.Clipboard.SetText(code)
-			})
-			menu.Add("Force next period: " + label).OnClick(func(*application.Context) {
-				next := backend.ForceNextPeriod(accountID)
-				if next != "" {
-					app.Clipboard.SetText(next)
-				}
-			})
-		}
-		if len(s.TotpSnapshots) > 0 {
-			menu.AddSeparator()
-		}
-		menu.Add("Open DevTools").OnClick(func(*application.Context) { mainWin.Show() })
-		menu.Add("Quit").OnClick(func(*application.Context) { app.Quit() })
-		tray.SetMenu(menu)
-	}
-
-	rebuildTrayMenu()
-	go func() {
-		t := time.NewTicker(time.Second)
-		defer t.Stop()
-		for range t.C {
-			rebuildTrayMenu()
-		}
-	}()
+	menu := application.NewMenu()
+	menu.Add("Open DevTools").OnClick(func(*application.Context) {
+		mainWin.Show()
+		mainWin.Focus()
+	})
+	menu.AddSeparator()
+	menu.Add("Quit").OnClick(func(*application.Context) { app.Quit() })
+	tray.SetMenu(menu)
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

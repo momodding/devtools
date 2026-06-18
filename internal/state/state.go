@@ -42,14 +42,15 @@ type TotpSnapshot struct {
 }
 
 type Snapshot struct {
-	Accounts             []model.TotpAccount         `json:"accounts"`
-	SshConfigs           []model.SshConfig           `json:"sshConfigs"`
-	SshRuntime           model.SshRuntimeStatus      `json:"sshRuntime"`
-	TotpSnapshots        []TotpSnapshot              `json:"totpSnapshots"`
-	Copilot              model.CopilotState          `json:"copilot"`
-	AIProviders          []model.AIProviderState     `json:"aiProviders"`
-	SupportedAIProviders []model.AISupportedProvider `json:"supportedAIProviders"`
-	Settings             model.AppSettings           `json:"settings"`
+	Accounts                       []model.TotpAccount         `json:"accounts"`
+	SshConfigs                     []model.SshConfig           `json:"sshConfigs"`
+	SshRuntime                     model.SshRuntimeStatus      `json:"sshRuntime"`
+	TotpSnapshots                  []TotpSnapshot              `json:"totpSnapshots"`
+	ScreenCapturePermissionGranted bool                        `json:"screenCapturePermissionGranted"`
+	Copilot                        model.CopilotState          `json:"copilot"`
+	AIProviders                    []model.AIProviderState     `json:"aiProviders"`
+	SupportedAIProviders           []model.AISupportedProvider `json:"supportedAIProviders"`
+	Settings                       model.AppSettings           `json:"settings"`
 }
 
 type Service struct {
@@ -61,8 +62,19 @@ type Service struct {
 	oauthFlows         map[string]ai.PKCEFlow
 }
 
-var lookupPath = exec.LookPath
-
+var (
+	lookupPath                       = exec.LookPath
+	screenCapturePermissionGranted   = qr.ScreenCapturePermissionGranted
+	loadAIProviderToken              = storage.LoadAIProviderToken
+	saveAIProviderToken              = storage.SaveAIProviderToken
+	deleteAIProviderToken            = storage.DeleteAIProviderToken
+	loadAIProviderConnections        = storage.LoadAIProviderConnections
+	saveAIProviderConnections        = storage.SaveAIProviderConnections
+	loadLegacyCodexToken             = storage.LoadLegacyCodexToken
+	deleteLegacyCodexToken           = storage.DeleteLegacyCodexToken
+	loadLegacyClaudeToken            = storage.LoadLegacyClaudeToken
+	deleteLegacyClaudeToken          = storage.DeleteLegacyClaudeToken
+)
 func NewService() *Service {
 	s := &Service{
 		offsets:            map[string]int64{},
@@ -76,12 +88,13 @@ func NewService() *Service {
 	s.state.SshConfigs = storage.LoadSshConfigs()
 	s.state.SshRuntime = detectSshRuntimeStatus()
 	s.state.Settings = storage.LoadSettings()
+	s.state.ScreenCapturePermissionGranted = screenCapturePermissionGranted()
 	s.state.Copilot = copilot.SignedOutState()
 	s.state.SupportedAIProviders = supportedAIProviders()
 	s.migrateLegacyProviderTokens()
 	s.state.AIProviders = loadAIProviderStates()
 	for _, provider := range s.state.AIProviders {
-		tok, err := storage.LoadAIProviderToken(string(provider.ProviderID), provider.ID)
+		tok, err := loadAIProviderToken(string(provider.ProviderID), provider.ID)
 		if err != nil || strings.TrimSpace(tok.AccessToken) == "" {
 			continue
 		}
@@ -137,6 +150,7 @@ func (s *Service) compute() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
+	s.state.ScreenCapturePermissionGranted = screenCapturePermissionGranted()
 	out := make([]TotpSnapshot, 0, len(s.state.Accounts))
 	for _, a := range s.state.Accounts {
 		a = normalizeAccount(a)
@@ -336,7 +350,7 @@ func supportedAIProviders() []model.AISupportedProvider {
 }
 
 func loadAIProviderStates() []model.AIProviderState {
-	connections := storage.LoadAIProviderConnections()
+	connections := loadAIProviderConnections()
 	out := make([]model.AIProviderState, 0, len(connections))
 	for _, item := range connections {
 		out = append(out, model.AIProviderState{
@@ -350,7 +364,7 @@ func loadAIProviderStates() []model.AIProviderState {
 }
 
 func (s *Service) migrateLegacyProviderTokens() {
-	connections := storage.LoadAIProviderConnections()
+	connections := loadAIProviderConnections()
 	changed := false
 	ensureConnection := func(providerID model.AIProviderID, name string) model.AIProviderConnection {
 		for _, item := range connections {
@@ -368,18 +382,18 @@ func (s *Service) migrateLegacyProviderTokens() {
 		changed = true
 		return conn
 	}
-	if tok, err := storage.LoadLegacyCodexToken(); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
+	if tok, err := loadLegacyCodexToken(); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
 		conn := ensureConnection(model.AIProviderCodex, "Codex")
-		_ = storage.SaveAIProviderToken(string(model.AIProviderCodex), conn.ID, tok)
-		_ = storage.DeleteLegacyCodexToken()
+		_ = saveAIProviderToken(string(model.AIProviderCodex), conn.ID, tok)
+		_ = deleteLegacyCodexToken()
 	}
-	if tok, err := storage.LoadLegacyClaudeToken(); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
+	if tok, err := loadLegacyClaudeToken(); err == nil && strings.TrimSpace(tok.AccessToken) != "" {
 		conn := ensureConnection(model.AIProviderClaude, "Claude")
-		_ = storage.SaveAIProviderToken(string(model.AIProviderClaude), conn.ID, tok)
-		_ = storage.DeleteLegacyClaudeToken()
+		_ = saveAIProviderToken(string(model.AIProviderClaude), conn.ID, tok)
+		_ = deleteLegacyClaudeToken()
 	}
 	if changed {
-		_ = storage.SaveAIProviderConnections(connections)
+		_ = saveAIProviderConnections(connections)
 	}
 }
 
@@ -392,6 +406,16 @@ func (s *Service) upsertProvider(next model.AIProviderState) {
 	}
 	s.state.AIProviders = append(s.state.AIProviders, next)
 }
+
+func (s *Service) providerIndexByConnectionID(connectionID string) int {
+	for idx := range s.state.AIProviders {
+		if s.state.AIProviders[idx].ID == connectionID {
+			return idx
+		}
+	}
+	return -1
+}
+
 
 func (s *Service) providerByConnectionID(connectionID string) model.AIProviderState {
 	for _, item := range s.state.AIProviders {
@@ -423,16 +447,41 @@ func (s *Service) setCopilotProviderState(connectionID string, status model.AIPr
 	s.upsertProvider(provider)
 	s.mu.Unlock()
 }
+func (s *Service) clearProviderSessionForInvalidAuth(connectionID string) {
+	connectionID = strings.TrimSpace(connectionID)
+	if connectionID == "" {
+		return
+	}
+	s.mu.Lock()
+	idx := s.providerIndexByConnectionID(connectionID)
+	if idx < 0 {
+		s.mu.Unlock()
+		return
+	}
+	state := s.state.AIProviders[idx]
+	if state.ProviderID == model.AIProviderCopilot {
+		s.copilotPollSeqByID[connectionID]++
+	}
+	delete(s.aiTokens, connectionID)
+	delete(s.oauthFlows, connectionID)
+	delete(s.copilotPollSeqByID, connectionID)
+	state.Status = model.AIProviderSignedOut
+	state.Error = ""
+	state.LoginFlow = nil
+	state.Plan = ""
+	state.Windows = nil
+	state.FetchedAtMS = 0
+	s.state.AIProviders[idx] = state
+	s.mu.Unlock()
+	_ = deleteAIProviderToken(string(state.ProviderID), connectionID)
+}
+
 
 func (s *Service) refreshCopilotWithToken(connectionID, token string) {
 	quota, err := copilot.FetchQuota(context.Background(), token)
 	if err != nil {
 		if apiErr, ok := err.(copilot.ApiError); ok && apiErr.Status == 401 {
-			_ = storage.DeleteAIProviderToken(string(model.AIProviderCopilot), connectionID)
-			s.mu.Lock()
-			delete(s.aiTokens, connectionID)
-			s.mu.Unlock()
-			s.setCopilotProviderState(connectionID, model.AIProviderSignedOut, nil, nil, "")
+			s.clearProviderSessionForInvalidAuth(connectionID)
 			return
 		}
 		s.mu.RLock()
@@ -489,7 +538,7 @@ func (s *Service) pollCopilotToken(connectionID string, seq uint64, flow copilot
 		switch result.Kind {
 		case copilot.PollSuccess:
 			tok := ai.OAuthToken{AccessToken: result.Token}
-			if err = storage.SaveAIProviderToken(string(model.AIProviderCopilot), connectionID, tok); err != nil {
+			if err = saveAIProviderToken(string(model.AIProviderCopilot), connectionID, tok); err != nil {
 				s.setCopilotProviderState(connectionID, model.AIProviderError, nil, nil, err.Error())
 				return
 			}
@@ -617,14 +666,14 @@ func (s *Service) AddAIProvider(provider string) (model.AIProviderState, error) 
 		Status:     model.AIProviderSignedOut,
 	}
 	s.state.AIProviders = append(s.state.AIProviders, next)
-	connections := storage.LoadAIProviderConnections()
+	connections := loadAIProviderConnections()
 	connections = append(connections, model.AIProviderConnection{
 		ID:         next.ID,
 		ProviderID: id,
 		Name:       name,
 		CreatedAt:  time.Now().UnixMilli(),
 	})
-	if err := storage.SaveAIProviderConnections(connections); err != nil {
+	if err := saveAIProviderConnections(connections); err != nil {
 		s.state.AIProviders = s.state.AIProviders[:len(s.state.AIProviders)-1]
 		return model.AIProviderState{}, err
 	}
@@ -682,7 +731,7 @@ func (s *Service) CompleteAIProviderLogin(connectionID, callbackURLOrCode string
 	if err != nil {
 		return err
 	}
-	if err = storage.SaveAIProviderToken(string(current.ProviderID), connectionID, tok); err != nil {
+	if err = saveAIProviderToken(string(current.ProviderID), connectionID, tok); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -694,11 +743,19 @@ func (s *Service) CompleteAIProviderLogin(connectionID, callbackURLOrCode string
 
 func (s *Service) refreshCodexWithToken(connectionID string, token ai.OAuthToken) {
 	next, err := ai.RefreshToken(context.Background(), ai.CodexConfig, token)
+	if err != nil && ai.IsInvalidSessionError(err) {
+		s.clearProviderSessionForInvalidAuth(connectionID)
+		return
+	}
 	if err == nil && next.AccessToken != token.AccessToken {
-		_ = storage.SaveAIProviderToken(string(model.AIProviderCodex), connectionID, next)
+		_ = saveAIProviderToken(string(model.AIProviderCodex), connectionID, next)
 		token = next
 	}
 	usage, err := ai.FetchCodexUsage(context.Background(), token)
+	if err != nil && ai.IsInvalidSessionError(err) {
+		s.clearProviderSessionForInvalidAuth(connectionID)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.providerByConnectionID(connectionID)
@@ -720,11 +777,19 @@ func (s *Service) refreshCodexWithToken(connectionID string, token ai.OAuthToken
 
 func (s *Service) refreshClaudeWithToken(connectionID string, token ai.OAuthToken) {
 	next, err := ai.RefreshToken(context.Background(), ai.ClaudeConfig, token)
+	if err != nil && ai.IsInvalidSessionError(err) {
+		s.clearProviderSessionForInvalidAuth(connectionID)
+		return
+	}
 	if err == nil && next.AccessToken != token.AccessToken {
-		_ = storage.SaveAIProviderToken(string(model.AIProviderClaude), connectionID, next)
+		_ = saveAIProviderToken(string(model.AIProviderClaude), connectionID, next)
 		token = next
 	}
 	usage, err := ai.FetchClaudeUsage(context.Background(), token)
+	if err != nil && ai.IsInvalidSessionError(err) {
+		s.clearProviderSessionForInvalidAuth(connectionID)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	state := s.providerByConnectionID(connectionID)
@@ -750,7 +815,7 @@ func (s *Service) RefreshAIProviderUsage(connectionID string) error {
 	state := s.providerByConnectionID(connectionID)
 	token := s.aiTokens[connectionID]
 	if strings.TrimSpace(token.AccessToken) == "" {
-		stored, err := storage.LoadAIProviderToken(string(state.ProviderID), connectionID)
+		stored, err := loadAIProviderToken(string(state.ProviderID), connectionID)
 		if err != nil || strings.TrimSpace(stored.AccessToken) == "" {
 			s.mu.Unlock()
 			return errors.New("provider not authenticated")
@@ -777,13 +842,34 @@ func (s *Service) RefreshAIProviderUsage(connectionID string) error {
 
 func (s *Service) SignOutAIProvider(connectionID string) error {
 	connectionID = strings.TrimSpace(connectionID)
+	if connectionID == "" {
+		return nil
+	}
 	s.mu.Lock()
-	state := s.providerByConnectionID(connectionID)
+	idx := s.providerIndexByConnectionID(connectionID)
+	if idx < 0 {
+		s.mu.Unlock()
+		return nil
+	}
+	state := s.state.AIProviders[idx]
 	if state.ProviderID == model.AIProviderCopilot {
 		s.copilotPollSeqByID[connectionID]++
 	}
-	delete(s.aiTokens, connectionID)
-	delete(s.oauthFlows, connectionID)
+	s.mu.Unlock()
+	if err := deleteAIProviderToken(string(state.ProviderID), connectionID); err != nil {
+		return err
+	}
+	connections := loadAIProviderConnections()
+	filtered := make([]model.AIProviderConnection, 0, len(connections))
+	for _, item := range connections {
+		if item.ID != connectionID {
+			filtered = append(filtered, item)
+		}
+	}
+	if err := saveAIProviderConnections(filtered); err != nil {
+		return err
+	}
+	s.mu.Lock()
 	nextProviders := make([]model.AIProviderState, 0, len(s.state.AIProviders))
 	for _, provider := range s.state.AIProviders {
 		if provider.ID != connectionID {
@@ -791,18 +877,11 @@ func (s *Service) SignOutAIProvider(connectionID string) error {
 		}
 	}
 	s.state.AIProviders = nextProviders
+	delete(s.aiTokens, connectionID)
+	delete(s.oauthFlows, connectionID)
+	delete(s.copilotPollSeqByID, connectionID)
 	s.mu.Unlock()
-	if err := storage.DeleteAIProviderToken(string(state.ProviderID), connectionID); err != nil {
-		return err
-	}
-	connections := storage.LoadAIProviderConnections()
-	filtered := make([]model.AIProviderConnection, 0, len(connections))
-	for _, item := range connections {
-		if item.ID != connectionID {
-			filtered = append(filtered, item)
-		}
-	}
-	return storage.SaveAIProviderConnections(filtered)
+	return nil
 }
 
 func (s *Service) SetCloseAction(action model.CloseAction) {
