@@ -48,7 +48,7 @@ func TestSupportedProvidersIncludesCopilot(t *testing.T) {
 	for _, p := range providers {
 		seen[p.ID] = true
 	}
-	if !seen[model.AIProviderCopilot] || !seen[model.AIProviderCodex] || !seen[model.AIProviderClaude] {
+	if !seen[model.AIProviderCopilot] || !seen[model.AIProviderCodex] || !seen[model.AIProviderClaude] || !seen[model.AIProviderLiteLLM] {
 		t.Fatalf("missing providers: %#v", seen)
 	}
 }
@@ -65,6 +65,141 @@ func TestAddAIProviderAllowsMultipleCopilot(t *testing.T) {
 	}
 	if first.ID == second.ID || first.ProviderID != model.AIProviderCopilot || second.ProviderID != model.AIProviderCopilot {
 		t.Fatalf("unexpected providers: %#v %#v", first, second)
+	}
+}
+func TestAddAIProviderWithBudgetThresholdPersistsThreshold(t *testing.T) {
+	origLoadConnections := loadAIProviderConnections
+	origSaveConnections := saveAIProviderConnections
+	t.Cleanup(func() {
+		loadAIProviderConnections = origLoadConnections
+		saveAIProviderConnections = origSaveConnections
+	})
+
+	var saved []model.AIProviderConnection
+	loadAIProviderConnections = func() []model.AIProviderConnection { return nil }
+	saveAIProviderConnections = func(v []model.AIProviderConnection) error {
+		saved = append([]model.AIProviderConnection(nil), v...)
+		return nil
+	}
+
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	provider, err := svc.AddAIProviderWithBudgetThreshold("codex", 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.ProviderID != model.AIProviderCodex || provider.BudgetThresholdUSD != 25 {
+		t.Fatalf("unexpected provider: %+v", provider)
+	}
+	if len(saved) != 1 || saved[0].BudgetThresholdUSD != 25 || saved[0].ProviderID != model.AIProviderCodex {
+		t.Fatalf("unexpected saved connections: %+v", saved)
+	}
+
+	compat, err := svc.AddAIProvider("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if compat.BudgetThresholdUSD != 0 {
+		t.Fatalf("expected zero threshold for compatibility path, got %+v", compat)
+	}
+}
+
+func TestSetAIProviderBudgetThresholdPersistsAndUpdatesState(t *testing.T) {
+	origLoadConnections := loadAIProviderConnections
+	origSaveConnections := saveAIProviderConnections
+	t.Cleanup(func() {
+		loadAIProviderConnections = origLoadConnections
+		saveAIProviderConnections = origSaveConnections
+	})
+
+	connections := []model.AIProviderConnection{{ID: "conn-1", ProviderID: model.AIProviderCodex, Name: "Codex", BudgetThresholdUSD: 0}}
+	loadAIProviderConnections = func() []model.AIProviderConnection {
+		return append([]model.AIProviderConnection(nil), connections...)
+	}
+	saveAIProviderConnections = func(v []model.AIProviderConnection) error {
+		connections = append([]model.AIProviderConnection(nil), v...)
+		return nil
+	}
+
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	svc.state.AIProviders = []model.AIProviderState{{ID: "conn-1", ProviderID: model.AIProviderCodex, Name: "Codex", BudgetThresholdUSD: 0}}
+
+	updated, err := svc.SetAIProviderBudgetThreshold("conn-1", 42.5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BudgetThresholdUSD != 42.5 || svc.state.AIProviders[0].BudgetThresholdUSD != 42.5 || connections[0].BudgetThresholdUSD != 42.5 {
+		t.Fatalf("expected threshold 42.5 everywhere, got state=%+v persisted=%+v", svc.state.AIProviders[0], connections)
+	}
+
+	cleared, err := svc.SetAIProviderBudgetThreshold("conn-1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.BudgetThresholdUSD != 0 || svc.state.AIProviders[0].BudgetThresholdUSD != 0 || connections[0].BudgetThresholdUSD != 0 {
+		t.Fatalf("expected cleared threshold, got state=%+v persisted=%+v", svc.state.AIProviders[0], connections)
+	}
+
+	beforeState := svc.state.AIProviders[0]
+	beforePersisted := connections[0]
+	got, err := svc.SetAIProviderBudgetThreshold("conn-1", -1)
+	if err == nil || err.Error() != "budget threshold must be zero or greater" {
+		t.Fatalf("expected validation error, got provider=%+v err=%v", got, err)
+	}
+	if svc.state.AIProviders[0].BudgetThresholdUSD != beforeState.BudgetThresholdUSD || connections[0].BudgetThresholdUSD != beforePersisted.BudgetThresholdUSD {
+		t.Fatalf("state mutated after failed update: state=%+v persisted=%+v", svc.state.AIProviders[0], connections[0])
+	}
+}
+
+func TestSetLiteLLMBudgetThresholdRecomputesExistingSpendWindow(t *testing.T) {
+	origLoadConnections := loadAIProviderConnections
+	origSaveConnections := saveAIProviderConnections
+	t.Cleanup(func() {
+		loadAIProviderConnections = origLoadConnections
+		saveAIProviderConnections = origSaveConnections
+	})
+
+	connections := []model.AIProviderConnection{{ID: "conn-llm", ProviderID: model.AIProviderLiteLLM, Name: "LiteLLM", BudgetThresholdUSD: 10}}
+	loadAIProviderConnections = func() []model.AIProviderConnection {
+		return append([]model.AIProviderConnection(nil), connections...)
+	}
+	saveAIProviderConnections = func(v []model.AIProviderConnection) error {
+		connections = append([]model.AIProviderConnection(nil), v...)
+		return nil
+	}
+
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	svc.state.AIProviders = []model.AIProviderState{{
+		ID:                 "conn-llm",
+		ProviderID:         model.AIProviderLiteLLM,
+		Name:               "LiteLLM",
+		BudgetThresholdUSD: 10,
+		Windows: []model.AIQuotaWindow{{
+			Key:   "litellm_spend_threshold",
+			Unit:  "usd",
+			Used:  12.5,
+			Total: 10,
+		}},
+		BudgetAlert: &model.AIBudgetAlert{SpendUSD: 12.5, ThresholdUSD: 10, Message: "old"},
+	}}
+
+	updated, err := svc.SetAIProviderBudgetThreshold("conn-llm", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := updated.Windows[0]
+	if window.Total != 20 || window.Remaining != 7.5 || window.UsedPercent != 62.5 || window.RemainingPercent != 37.5 || window.Unknown {
+		t.Fatalf("unexpected recomputed window: %+v", window)
+	}
+	if updated.BudgetAlert != nil {
+		t.Fatalf("expected alert cleared under higher threshold, got %+v", updated.BudgetAlert)
+	}
+
+	updated, err = svc.SetAIProviderBudgetThreshold("conn-llm", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.BudgetAlert == nil || updated.BudgetAlert.SpendUSD != 12.5 || updated.BudgetAlert.ThresholdUSD != 10 {
+		t.Fatalf("expected alert at threshold, got %+v", updated.BudgetAlert)
 	}
 }
 
@@ -266,8 +401,16 @@ func TestRefreshCodexAndClaudeInvalidRefreshClearsCredentialsAndSignsOut(t *test
 		{ID: "claude-1", ProviderID: model.AIProviderClaude, Name: "Claude", Status: model.AIProviderFetching, Plan: "max", Windows: []model.AIQuotaWindow{{Key: "k2"}}, FetchedAtMS: 45678, Error: "bad"},
 	}
 
-	svc.refreshCodexWithToken("codex-1", ai.OAuthToken{AccessToken: "tok", RefreshToken: "r1"})
-	svc.refreshClaudeWithToken("claude-1", ai.OAuthToken{AccessToken: "tok", RefreshToken: "r2"})
+	codexFacade, ok := newOAuthProviderFacade(model.AIProviderCodex)
+	if !ok {
+		t.Fatal("expected codex facade")
+	}
+	claudeFacade, ok := newOAuthProviderFacade(model.AIProviderClaude)
+	if !ok {
+		t.Fatal("expected claude facade")
+	}
+	svc.refreshOAuthProviderWithToken("codex-1", ai.OAuthToken{AccessToken: "tok", RefreshToken: "r1"}, codexFacade)
+	svc.refreshOAuthProviderWithToken("claude-1", ai.OAuthToken{AccessToken: "tok", RefreshToken: "r2"}, claudeFacade)
 
 	codex := svc.providerByConnectionID("codex-1")
 	claude := svc.providerByConnectionID("claude-1")
@@ -325,8 +468,16 @@ func TestRefreshCodexAndClaudeInvalidUsageClearsCredentialsAndSignsOut(t *testin
 		{ID: "claude-u", ProviderID: model.AIProviderClaude, Name: "Claude", Status: model.AIProviderFetching, Plan: "max", Windows: []model.AIQuotaWindow{{Key: "k2"}}, FetchedAtMS: 45678, Error: "bad"},
 	}
 
-	svc.refreshCodexWithToken("codex-u", ai.OAuthToken{AccessToken: "tok"})
-	svc.refreshClaudeWithToken("claude-u", ai.OAuthToken{AccessToken: "tok"})
+	codexFacade, ok := newOAuthProviderFacade(model.AIProviderCodex)
+	if !ok {
+		t.Fatal("expected codex facade")
+	}
+	claudeFacade, ok := newOAuthProviderFacade(model.AIProviderClaude)
+	if !ok {
+		t.Fatal("expected claude facade")
+	}
+	svc.refreshOAuthProviderWithToken("codex-u", ai.OAuthToken{AccessToken: "tok"}, codexFacade)
+	svc.refreshOAuthProviderWithToken("claude-u", ai.OAuthToken{AccessToken: "tok"}, claudeFacade)
 
 	codex := svc.providerByConnectionID("codex-u")
 	claude := svc.providerByConnectionID("claude-u")
@@ -350,6 +501,71 @@ func TestRefreshCodexAndClaudeInvalidUsageClearsCredentialsAndSignsOut(t *testin
 	}
 	if deleteCalls[string(model.AIProviderCodex)+":codex-u"] != 1 || deleteCalls[string(model.AIProviderClaude)+":claude-u"] != 1 {
 		t.Fatalf("expected delete token for codex+claude once each, got %+v", deleteCalls)
+	}
+}
+func TestRefreshOAuthProviderWithTokenSavesRotatedTokenOnUsageError(t *testing.T) {
+	origSaveToken := saveAIProviderToken
+	origCodexCfg := ai.CodexConfig
+	origCodexUsageURL := ai.CodexUsageURL
+	t.Cleanup(func() {
+		saveAIProviderToken = origSaveToken
+		ai.CodexConfig = origCodexCfg
+		ai.CodexUsageURL = origCodexUsageURL
+	})
+
+	var savedProviderID, savedConnectionID string
+	var savedToken ai.OAuthToken
+	saveAIProviderToken = func(providerID, connectionID string, token ai.OAuthToken) error {
+		savedProviderID = providerID
+		savedConnectionID = connectionID
+		savedToken = token
+		return nil
+	}
+
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new-token","refresh_token":"new-refresh"}`))
+	}))
+	defer tokenServer.Close()
+	usageServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	}))
+	defer usageServer.Close()
+
+	ai.CodexConfig.TokenURL = tokenServer.URL
+	ai.CodexUsageURL = usageServer.URL
+
+	oldToken := ai.OAuthToken{AccessToken: "old-token", RefreshToken: "old-refresh"}
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{"conn-rotated": oldToken}, copilotPollSeqByID: map[string]uint64{}}
+	svc.state.AIProviders = []model.AIProviderState{{
+		ID:          "conn-rotated",
+		ProviderID:  model.AIProviderCodex,
+		Name:        "Codex",
+		Status:      model.AIProviderFetching,
+		Plan:        "pro",
+		Windows:     []model.AIQuotaWindow{{Key: "previous"}},
+		FetchedAtMS: 12345,
+	}}
+
+	facade, ok := newOAuthProviderFacade(model.AIProviderCodex)
+	if !ok {
+		t.Fatal("expected codex facade")
+	}
+	svc.refreshOAuthProviderWithToken("conn-rotated", oldToken, facade)
+
+	if savedProviderID != string(model.AIProviderCodex) || savedConnectionID != "conn-rotated" || savedToken.AccessToken != "new-token" || savedToken.RefreshToken != "new-refresh" {
+		t.Fatalf("unexpected saved token: provider=%s connection=%s token=%+v", savedProviderID, savedConnectionID, savedToken)
+	}
+	if svc.aiTokens["conn-rotated"].AccessToken != "new-token" {
+		t.Fatalf("expected rotated token cached, got %+v", svc.aiTokens["conn-rotated"])
+	}
+	provider := svc.providerByConnectionID("conn-rotated")
+	if provider.Status != model.AIProviderError || provider.Error == "" {
+		t.Fatalf("expected provider error state, got %+v", provider)
+	}
+	if provider.Plan != "pro" || len(provider.Windows) != 1 || provider.Windows[0].Key != "previous" || provider.FetchedAtMS != 12345 {
+		t.Fatalf("expected prior usage preserved, got %+v", provider)
 	}
 }
 
@@ -451,5 +667,73 @@ func TestComputeRefreshesScreenCapturePermission(t *testing.T) {
 	svc.compute()
 	if !svc.Snapshot().ScreenCapturePermissionGranted {
 		t.Fatal("expected screen capture permission to be true")
+	}
+}
+
+func TestAddAIProviderRejectsLiteLLMGenericPath(t *testing.T) {
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	got, err := svc.AddAIProvider("litellm")
+	if err == nil || err.Error() != "litellm requires base url, api key, and budget threshold" {
+		t.Fatalf("unexpected result: provider=%+v err=%v", got, err)
+	}
+	if len(svc.state.AIProviders) != 0 {
+		t.Fatalf("expected no providers added, got %+v", svc.state.AIProviders)
+	}
+}
+
+func TestStartAIProviderLoginRejectsLiteLLM(t *testing.T) {
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	svc.state.AIProviders = []model.AIProviderState{{ID: "litellm-1", ProviderID: model.AIProviderLiteLLM, Name: "LiteLLM"}}
+	flow, err := svc.StartAIProviderLogin("litellm-1")
+	if err == nil || err.Error() != "litellm uses api key configuration" {
+		t.Fatalf("unexpected result: flow=%+v err=%v", flow, err)
+	}
+	if len(svc.oauthFlows) != 0 {
+		t.Fatalf("expected no oauth flows, got %+v", svc.oauthFlows)
+	}
+}
+
+func TestBudgetAlertAtThreshold(t *testing.T) {
+	alert := budgetAlert("LiteLLM", 10, 10)
+	if alert == nil || alert.Message == "" || alert.SpendUSD != 10 || alert.ThresholdUSD != 10 {
+		t.Fatalf("unexpected alert: %+v", alert)
+	}
+	if got := budgetAlert("LiteLLM", 9.99, 10); got != nil {
+		t.Fatalf("expected nil alert below threshold, got %+v", got)
+	}
+}
+
+func TestRefreshLiteLLMWithTokenSetsBudgetAlert(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer user-key" {
+			t.Fatalf("unexpected authorization header: %s", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"sk-test","info":{"spend":12.5}}`))
+	}))
+	defer ts.Close()
+
+	svc := &Service{oauthFlows: map[string]ai.PKCEFlow{}, aiTokens: map[string]ai.OAuthToken{}, copilotPollSeqByID: map[string]uint64{}}
+	svc.state.AIProviders = []model.AIProviderState{{
+		ID:                 "litellm-1",
+		ProviderID:         model.AIProviderLiteLLM,
+		Name:               "LiteLLM",
+		BaseURL:            ts.URL,
+		BudgetThresholdUSD: 10,
+		Status:             model.AIProviderFetching,
+	}}
+
+	svc.refreshLiteLLMWithToken("litellm-1", ai.OAuthToken{AccessToken: "user-key"})
+
+	provider := svc.providerByConnectionID("litellm-1")
+	if provider.Status != model.AIProviderReady || len(provider.Windows) != 1 {
+		t.Fatalf("unexpected provider state: %+v", provider)
+	}
+	window := provider.Windows[0]
+	if window.Unit != "usd" || window.Used != 12.5 {
+		t.Fatalf("unexpected usage window: %+v", window)
+	}
+	if provider.BudgetAlert == nil || provider.BudgetAlert.SpendUSD != 12.5 || provider.BudgetAlert.ThresholdUSD != 10 {
+		t.Fatalf("unexpected budget alert: %+v", provider.BudgetAlert)
 	}
 }

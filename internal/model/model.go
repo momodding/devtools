@@ -62,6 +62,7 @@ const (
 	AIProviderCopilot AIProviderID = "copilot"
 	AIProviderCodex   AIProviderID = "codex"
 	AIProviderClaude  AIProviderID = "claude"
+	AIProviderLiteLLM AIProviderID = "litellm"
 )
 
 type AIProviderStatus string
@@ -80,6 +81,7 @@ type AIProviderLoginMethod string
 const (
 	AIProviderLoginDevice AIProviderLoginMethod = "DEVICE_CODE"
 	AIProviderLoginOAuth  AIProviderLoginMethod = "OAUTH_CODE_PKCE"
+	AIProviderLoginAPIKey AIProviderLoginMethod = "API_KEY"
 )
 
 type AIProviderLoginFlow struct {
@@ -97,6 +99,7 @@ type AIProviderLoginFlow struct {
 type AIQuotaWindow struct {
 	Key              string  `json:"key"`
 	Label            string  `json:"label"`
+	Unit             string  `json:"unit,omitempty"`
 	Used             float64 `json:"used"`
 	Total            float64 `json:"total"`
 	Remaining        float64 `json:"remaining"`
@@ -107,16 +110,25 @@ type AIQuotaWindow struct {
 	Unknown          bool    `json:"unknown"`
 }
 
+type AIBudgetAlert struct {
+	ThresholdUSD float64 `json:"thresholdUsd"`
+	SpendUSD     float64 `json:"spendUsd"`
+	Message      string  `json:"message"`
+}
+
 type AIProviderState struct {
-	ID          string               `json:"id"`
-	ProviderID  AIProviderID         `json:"providerId"`
-	Name        string               `json:"name"`
-	Plan        string               `json:"plan,omitempty"`
-	Status      AIProviderStatus     `json:"status"`
-	LoginFlow   *AIProviderLoginFlow `json:"loginFlow,omitempty"`
-	Windows     []AIQuotaWindow      `json:"windows,omitempty"`
-	FetchedAtMS int64                `json:"fetchedAtMs,omitempty"`
-	Error       string               `json:"error,omitempty"`
+	ID                 string               `json:"id"`
+	ProviderID         AIProviderID         `json:"providerId"`
+	Name               string               `json:"name"`
+	Plan               string               `json:"plan,omitempty"`
+	Status             AIProviderStatus     `json:"status"`
+	LoginFlow          *AIProviderLoginFlow `json:"loginFlow,omitempty"`
+	Windows            []AIQuotaWindow      `json:"windows,omitempty"`
+	FetchedAtMS        int64                `json:"fetchedAtMs,omitempty"`
+	Error              string               `json:"error,omitempty"`
+	BaseURL            string               `json:"baseUrl,omitempty"`
+	BudgetThresholdUSD float64              `json:"budgetThresholdUsd,omitempty"`
+	BudgetAlert        *AIBudgetAlert       `json:"budgetAlert,omitempty"`
 }
 type AISupportedProvider struct {
 	ID          AIProviderID          `json:"id"`
@@ -124,10 +136,12 @@ type AISupportedProvider struct {
 	LoginMethod AIProviderLoginMethod `json:"loginMethod"`
 }
 type AIProviderConnection struct {
-	ID         string       `json:"id"`
-	ProviderID AIProviderID `json:"providerId"`
-	Name       string       `json:"name"`
-	CreatedAt  int64        `json:"createdAtMs"`
+	ID                 string       `json:"id"`
+	ProviderID         AIProviderID `json:"providerId"`
+	Name               string       `json:"name"`
+	CreatedAt          int64        `json:"createdAtMs"`
+	BaseURL            string       `json:"baseUrl,omitempty"`
+	BudgetThresholdUSD float64      `json:"budgetThresholdUsd,omitempty"`
 }
 
 type CopilotStateStatus string

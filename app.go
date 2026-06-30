@@ -28,6 +28,12 @@ func (a *App) SignOutCopilot() error                           { return a.svc.Si
 func (a *App) AddAIProvider(provider string) (model.AIProviderState, error) {
 	return a.svc.AddAIProvider(provider)
 }
+func (a *App) AddLiteLLMProvider(baseURL, apiKey string, budgetThresholdUSD float64) (model.AIProviderState, error) {
+	return a.svc.AddLiteLLMProvider(baseURL, apiKey, budgetThresholdUSD)
+}
+func (a *App) AddAIProviderWithBudgetThreshold(provider string, budgetThresholdUSD float64) (model.AIProviderState, error) {
+	return a.svc.AddAIProviderWithBudgetThreshold(provider, budgetThresholdUSD)
+}
 func (a *App) StartAIProviderLogin(connectionID string) (model.AIProviderLoginFlow, error) {
 	return a.svc.StartAIProviderLogin(connectionID)
 }
@@ -37,12 +43,17 @@ func (a *App) CompleteAIProviderLogin(connectionID string, callbackURLOrCode str
 func (a *App) RefreshAIProviderUsage(connectionID string) error {
 	return a.svc.RefreshAIProviderUsage(connectionID)
 }
-func (a *App) SignOutAIProvider(connectionID string) error { return a.svc.SignOutAIProvider(connectionID) }
-func (a *App) UpsertSshConfig(cfg model.SshConfig)     { a.svc.UpsertSshConfig(cfg) }
-func (a *App) DeleteSshConfig(id string)               { a.svc.DeleteSshConfig(id) }
-func (a *App) RunSshConfig(id string) error            { return a.svc.RunSshConfig(id) }
-func (a *App) SetCloseAction(action model.CloseAction) { a.svc.SetCloseAction(action) }
-func (a *App) SetLaunchAtLogin(enabled bool) error     { return a.svc.SetLaunchAtLogin(enabled) }
+func (a *App) SignOutAIProvider(connectionID string) error {
+	return a.svc.SignOutAIProvider(connectionID)
+}
+func (a *App) SetAIProviderBudgetThreshold(connectionID string, budgetThresholdUSD float64) (model.AIProviderState, error) {
+	return a.svc.SetAIProviderBudgetThreshold(connectionID, budgetThresholdUSD)
+}
+func (a *App) UpsertSshConfig(cfg model.SshConfig) error { return a.svc.UpsertSshConfig(cfg) }
+func (a *App) DeleteSshConfig(id string) error           { return a.svc.DeleteSshConfig(id) }
+func (a *App) RunSshConfig(id string) error              { return a.svc.RunSshConfig(id) }
+func (a *App) SetCloseAction(action model.CloseAction)   { a.svc.SetCloseAction(action) }
+func (a *App) SetLaunchAtLogin(enabled bool) error       { return a.svc.SetLaunchAtLogin(enabled) }
 func (a *App) OpenExternalURL(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {

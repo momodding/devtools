@@ -31,6 +31,9 @@ func TestAIProviderKeyingHelpers(t *testing.T) {
 	if got := aiProviderService("claude"); got != claudeService {
 		t.Fatalf("unexpected claude service: %s", got)
 	}
+	if got := aiProviderService("litellm"); got != "dev.omp.devtools.ai.litellm" {
+		t.Fatalf("unexpected litellm service: %s", got)
+	}
 	if got := aiProviderAccount("conn-1"); got != "oauth:conn-1" {
 		t.Fatalf("unexpected account key: %s", got)
 	}

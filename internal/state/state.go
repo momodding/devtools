@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -63,18 +64,19 @@ type Service struct {
 }
 
 var (
-	lookupPath                       = exec.LookPath
-	screenCapturePermissionGranted   = qr.ScreenCapturePermissionGranted
-	loadAIProviderToken              = storage.LoadAIProviderToken
-	saveAIProviderToken              = storage.SaveAIProviderToken
-	deleteAIProviderToken            = storage.DeleteAIProviderToken
-	loadAIProviderConnections        = storage.LoadAIProviderConnections
-	saveAIProviderConnections        = storage.SaveAIProviderConnections
-	loadLegacyCodexToken             = storage.LoadLegacyCodexToken
-	deleteLegacyCodexToken           = storage.DeleteLegacyCodexToken
-	loadLegacyClaudeToken            = storage.LoadLegacyClaudeToken
-	deleteLegacyClaudeToken          = storage.DeleteLegacyClaudeToken
+	lookupPath                     = exec.LookPath
+	screenCapturePermissionGranted = qr.ScreenCapturePermissionGranted
+	loadAIProviderToken            = storage.LoadAIProviderToken
+	saveAIProviderToken            = storage.SaveAIProviderToken
+	deleteAIProviderToken          = storage.DeleteAIProviderToken
+	loadAIProviderConnections      = storage.LoadAIProviderConnections
+	saveAIProviderConnections      = storage.SaveAIProviderConnections
+	loadLegacyCodexToken           = storage.LoadLegacyCodexToken
+	deleteLegacyCodexToken         = storage.DeleteLegacyCodexToken
+	loadLegacyClaudeToken          = storage.LoadLegacyClaudeToken
+	deleteLegacyClaudeToken        = storage.DeleteLegacyClaudeToken
 )
+
 func NewService() *Service {
 	s := &Service{
 		offsets:            map[string]int64{},
@@ -103,10 +105,12 @@ func NewService() *Service {
 		switch provider.ProviderID {
 		case model.AIProviderCopilot:
 			go s.refreshCopilotWithToken(provider.ID, tok.AccessToken)
-		case model.AIProviderCodex:
-			go s.refreshCodexWithToken(provider.ID, tok)
-		case model.AIProviderClaude:
-			go s.refreshClaudeWithToken(provider.ID, tok)
+		case model.AIProviderCodex, model.AIProviderClaude:
+			if facade, ok := newOAuthProviderFacade(provider.ProviderID); ok {
+				go s.refreshOAuthProviderWithToken(provider.ID, tok, facade)
+			}
+		case model.AIProviderLiteLLM:
+			go s.refreshLiteLLMWithToken(provider.ID, tok)
 		}
 	}
 	go s.tick()
@@ -276,35 +280,46 @@ func (s *Service) ForceNextPeriod(accountID string) string {
 	return ""
 }
 
-func (s *Service) UpsertSshConfig(cfg model.SshConfig) {
+func (s *Service) UpsertSshConfig(cfg model.SshConfig) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if cfg.Port == 0 {
 		cfg.Port = 22
 	}
-	for i := range s.state.SshConfigs {
-		if s.state.SshConfigs[i].ID == cfg.ID {
-			s.state.SshConfigs[i] = cfg
-			s.mu.Unlock()
-			_ = storage.SaveSshConfigs(s.state.SshConfigs)
-			return
+	next := make([]model.SshConfig, 0, len(s.state.SshConfigs)+1)
+	updated := false
+	for _, item := range s.state.SshConfigs {
+		if item.ID == cfg.ID {
+			next = append(next, cfg)
+			updated = true
+			continue
 		}
+		next = append(next, item)
 	}
-	s.state.SshConfigs = append(s.state.SshConfigs, cfg)
-	s.mu.Unlock()
-	_ = storage.SaveSshConfigs(s.state.SshConfigs)
+	if !updated {
+		next = append(next, cfg)
+	}
+	if err := storage.SaveSshConfigs(next); err != nil {
+		return err
+	}
+	s.state.SshConfigs = next
+	return nil
 }
 
-func (s *Service) DeleteSshConfig(id string) {
+func (s *Service) DeleteSshConfig(id string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := make([]model.SshConfig, 0, len(s.state.SshConfigs))
 	for _, c := range s.state.SshConfigs {
 		if c.ID != id {
 			next = append(next, c)
 		}
 	}
+	if err := storage.SaveSshConfigs(next); err != nil {
+		return err
+	}
 	s.state.SshConfigs = next
-	s.mu.Unlock()
-	_ = storage.SaveSshConfigs(next)
+	return nil
 }
 
 func (s *Service) RunSshConfig(id string) error {
@@ -346,6 +361,7 @@ func supportedAIProviders() []model.AISupportedProvider {
 		{ID: model.AIProviderCopilot, Name: "GitHub Copilot", LoginMethod: model.AIProviderLoginDevice},
 		{ID: model.AIProviderCodex, Name: "Codex", LoginMethod: model.AIProviderLoginOAuth},
 		{ID: model.AIProviderClaude, Name: "Claude", LoginMethod: model.AIProviderLoginOAuth},
+		{ID: model.AIProviderLiteLLM, Name: "LiteLLM", LoginMethod: model.AIProviderLoginAPIKey},
 	}
 }
 
@@ -354,10 +370,12 @@ func loadAIProviderStates() []model.AIProviderState {
 	out := make([]model.AIProviderState, 0, len(connections))
 	for _, item := range connections {
 		out = append(out, model.AIProviderState{
-			ID:         item.ID,
-			ProviderID: item.ProviderID,
-			Name:       item.Name,
-			Status:     model.AIProviderSignedOut,
+			ID:                 item.ID,
+			ProviderID:         item.ProviderID,
+			Name:               item.Name,
+			Status:             model.AIProviderSignedOut,
+			BaseURL:            item.BaseURL,
+			BudgetThresholdUSD: item.BudgetThresholdUSD,
 		})
 	}
 	return out
@@ -416,7 +434,6 @@ func (s *Service) providerIndexByConnectionID(connectionID string) int {
 	return -1
 }
 
-
 func (s *Service) providerByConnectionID(connectionID string) model.AIProviderState {
 	for _, item := range s.state.AIProviders {
 		if item.ID == connectionID {
@@ -471,11 +488,11 @@ func (s *Service) clearProviderSessionForInvalidAuth(connectionID string) {
 	state.Plan = ""
 	state.Windows = nil
 	state.FetchedAtMS = 0
+	state.BudgetAlert = nil
 	s.state.AIProviders[idx] = state
 	s.mu.Unlock()
 	_ = deleteAIProviderToken(string(state.ProviderID), connectionID)
 }
-
 
 func (s *Service) refreshCopilotWithToken(connectionID, token string) {
 	quota, err := copilot.FetchQuota(context.Background(), token)
@@ -615,18 +632,6 @@ func (s *Service) SignOutCopilot() error {
 	}
 	return s.SignOutAIProvider(target)
 }
-func providerConfig(id model.AIProviderID) (ai.ProviderConfig, bool) {
-	switch id {
-	case model.AIProviderCopilot:
-		return ai.ProviderConfig{}, true
-	case model.AIProviderCodex:
-		return ai.CodexConfig, true
-	case model.AIProviderClaude:
-		return ai.ClaudeConfig, true
-	default:
-		return ai.ProviderConfig{}, false
-	}
-}
 
 func providerDisplayName(providerID model.AIProviderID) string {
 	switch providerID {
@@ -636,15 +641,36 @@ func providerDisplayName(providerID model.AIProviderID) string {
 		return "Codex"
 	case model.AIProviderClaude:
 		return "Claude"
+	case model.AIProviderLiteLLM:
+		return "LiteLLM"
 	default:
 		return strings.Title(string(providerID))
 	}
 }
 
+func validateBudgetThresholdUSD(thresholdUSD float64) error {
+	if thresholdUSD < 0 || math.IsNaN(thresholdUSD) || math.IsInf(thresholdUSD, 0) {
+		return errors.New("budget threshold must be zero or greater")
+	}
+	return nil
+}
+
 func (s *Service) AddAIProvider(provider string) (model.AIProviderState, error) {
+	return s.AddAIProviderWithBudgetThreshold(provider, 0)
+}
+
+func (s *Service) AddAIProviderWithBudgetThreshold(provider string, budgetThresholdUSD float64) (model.AIProviderState, error) {
 	id := model.AIProviderID(strings.TrimSpace(strings.ToLower(provider)))
-	if _, ok := providerConfig(id); !ok {
-		return model.AIProviderState{}, errors.New("unsupported provider")
+	if id == model.AIProviderLiteLLM {
+		return model.AIProviderState{}, errors.New("litellm requires base url, api key, and budget threshold")
+	}
+	if err := validateBudgetThresholdUSD(budgetThresholdUSD); err != nil {
+		return model.AIProviderState{}, err
+	}
+	if id != model.AIProviderCopilot {
+		if _, ok := newOAuthProviderFacade(id); !ok {
+			return model.AIProviderState{}, errors.New("unsupported provider")
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -660,23 +686,144 @@ func (s *Service) AddAIProvider(provider string) (model.AIProviderState, error) 
 		name = fmt.Sprintf("%s %d", base, count)
 	}
 	next := model.AIProviderState{
-		ID:         uuid.NewString(),
-		ProviderID: id,
-		Name:       name,
-		Status:     model.AIProviderSignedOut,
+		ID:                 uuid.NewString(),
+		ProviderID:         id,
+		Name:               name,
+		Status:             model.AIProviderSignedOut,
+		BudgetThresholdUSD: budgetThresholdUSD,
 	}
 	s.state.AIProviders = append(s.state.AIProviders, next)
 	connections := loadAIProviderConnections()
 	connections = append(connections, model.AIProviderConnection{
-		ID:         next.ID,
-		ProviderID: id,
-		Name:       name,
-		CreatedAt:  time.Now().UnixMilli(),
+		ID:                 next.ID,
+		ProviderID:         id,
+		Name:               name,
+		CreatedAt:          time.Now().UnixMilli(),
+		BudgetThresholdUSD: budgetThresholdUSD,
 	})
 	if err := saveAIProviderConnections(connections); err != nil {
 		s.state.AIProviders = s.state.AIProviders[:len(s.state.AIProviders)-1]
 		return model.AIProviderState{}, err
 	}
+	return next, nil
+}
+
+func (s *Service) SetAIProviderBudgetThreshold(connectionID string, budgetThresholdUSD float64) (model.AIProviderState, error) {
+	connectionID = strings.TrimSpace(connectionID)
+	if connectionID == "" {
+		return model.AIProviderState{}, errors.New("provider not found")
+	}
+	if err := validateBudgetThresholdUSD(budgetThresholdUSD); err != nil {
+		return model.AIProviderState{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.providerIndexByConnectionID(connectionID)
+	if idx < 0 {
+		return model.AIProviderState{}, errors.New("provider not found")
+	}
+	connections := loadAIProviderConnections()
+	saved := false
+	for i := range connections {
+		if connections[i].ID != connectionID {
+			continue
+		}
+		connections[i].BudgetThresholdUSD = budgetThresholdUSD
+		saved = true
+		break
+	}
+	if !saved {
+		return model.AIProviderState{}, errors.New("provider not found")
+	}
+	if err := saveAIProviderConnections(connections); err != nil {
+		return model.AIProviderState{}, err
+	}
+	current := s.state.AIProviders[idx]
+	current.BudgetThresholdUSD = budgetThresholdUSD
+	if current.ProviderID == model.AIProviderLiteLLM {
+		for i := range current.Windows {
+			window := &current.Windows[i]
+			if window.Key != "litellm_spend_threshold" {
+				continue
+			}
+			window.Total = budgetThresholdUSD
+			window.Remaining = math.Max(budgetThresholdUSD-window.Used, 0)
+			if budgetThresholdUSD > 0 {
+				window.UsedPercent = math.Min(math.Max((window.Used/budgetThresholdUSD)*100, 0), 100)
+				window.RemainingPercent = math.Min(math.Max(100-window.UsedPercent, 0), 100)
+				window.Unknown = false
+			} else {
+				window.UsedPercent = 0
+				window.RemainingPercent = 0
+				window.Unknown = true
+			}
+			current.BudgetAlert = budgetAlert(current.Name, window.Used, budgetThresholdUSD)
+			break
+		}
+	} else {
+		current.BudgetAlert = nil
+	}
+	s.state.AIProviders[idx] = current
+	return current, nil
+}
+
+func (s *Service) AddLiteLLMProvider(baseURL, apiKey string, budgetThresholdUSD float64) (model.AIProviderState, error) {
+	normalizedBaseURL, err := ai.NormalizeLiteLLMBaseURL(baseURL)
+	if err != nil {
+		return model.AIProviderState{}, err
+	}
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return model.AIProviderState{}, errors.New("litellm api key is required")
+	}
+	if !(budgetThresholdUSD > 0) {
+		return model.AIProviderState{}, errors.New("litellm budget threshold must be greater than zero")
+	}
+	s.mu.Lock()
+	base := providerDisplayName(model.AIProviderLiteLLM)
+	count := 1
+	for _, item := range s.state.AIProviders {
+		if item.ProviderID == model.AIProviderLiteLLM {
+			count++
+		}
+	}
+	name := base
+	if count > 1 {
+		name = fmt.Sprintf("%s %d", base, count)
+	}
+	id := uuid.NewString()
+	tok := ai.OAuthToken{AccessToken: apiKey}
+	if err := saveAIProviderToken(string(model.AIProviderLiteLLM), id, tok); err != nil {
+		s.mu.Unlock()
+		return model.AIProviderState{}, err
+	}
+	connections := loadAIProviderConnections()
+	connection := model.AIProviderConnection{
+		ID:                 id,
+		ProviderID:         model.AIProviderLiteLLM,
+		Name:               name,
+		CreatedAt:          time.Now().UnixMilli(),
+		BaseURL:            normalizedBaseURL,
+		BudgetThresholdUSD: budgetThresholdUSD,
+	}
+	connections = append(connections, connection)
+	if err := saveAIProviderConnections(connections); err != nil {
+		s.mu.Unlock()
+		_ = deleteAIProviderToken(string(model.AIProviderLiteLLM), id)
+		return model.AIProviderState{}, err
+	}
+	next := model.AIProviderState{
+		ID:                 id,
+		ProviderID:         model.AIProviderLiteLLM,
+		Name:               name,
+		Status:             model.AIProviderFetching,
+		BaseURL:            normalizedBaseURL,
+		BudgetThresholdUSD: budgetThresholdUSD,
+	}
+	s.state.AIProviders = append(s.state.AIProviders, next)
+	s.aiTokens[id] = tok
+	s.mu.Unlock()
+	go s.refreshLiteLLMWithToken(id, tok)
 	return next, nil
 }
 
@@ -688,15 +835,17 @@ func (s *Service) StartAIProviderLogin(connectionID string) (model.AIProviderLog
 	if current.ProviderID == model.AIProviderCopilot {
 		return s.startCopilotLoginForConnection(connectionID)
 	}
-	cfg, ok := providerConfig(current.ProviderID)
-	if !ok || current.ProviderID == model.AIProviderCopilot {
+	if current.ProviderID == model.AIProviderLiteLLM {
+		return model.AIProviderLoginFlow{}, errors.New("litellm uses api key configuration")
+	}
+	facade, ok := newOAuthProviderFacade(current.ProviderID)
+	if !ok {
 		return model.AIProviderLoginFlow{}, errors.New("provider does not support oauth login")
 	}
-	flow, err := ai.NewPKCEFlow(cfg)
+	flow, loginFlow, err := facade.StartLogin()
 	if err != nil {
 		return model.AIProviderLoginFlow{}, err
 	}
-	loginFlow := model.AIProviderLoginFlow{Method: model.AIProviderLoginOAuth, StartURL: flow.AuthorizeURL, CallbackHint: cfg.CallbackHint, State: flow.State}
 	s.mu.Lock()
 	s.oauthFlows[current.ID] = flow
 	current.Status = model.AIProviderAwaiting
@@ -723,11 +872,11 @@ func (s *Service) CompleteAIProviderLogin(connectionID, callbackURLOrCode string
 	if gotState != "" && gotState != flow.State {
 		return errors.New("oauth state mismatch")
 	}
-	cfg, ok := providerConfig(current.ProviderID)
+	facade, ok := newOAuthProviderFacade(current.ProviderID)
 	if !ok {
 		return errors.New("provider does not support oauth login")
 	}
-	tok, err := ai.ExchangeCode(context.Background(), cfg, code, flow.Verifier, flow.State)
+	tok, err := facade.CompleteLogin(context.Background(), code, flow)
 	if err != nil {
 		return err
 	}
@@ -741,24 +890,27 @@ func (s *Service) CompleteAIProviderLogin(connectionID, callbackURLOrCode string
 	return s.RefreshAIProviderUsage(connectionID)
 }
 
-func (s *Service) refreshCodexWithToken(connectionID string, token ai.OAuthToken) {
-	next, err := ai.RefreshToken(context.Background(), ai.CodexConfig, token)
-	if err != nil && ai.IsInvalidSessionError(err) {
-		s.clearProviderSessionForInvalidAuth(connectionID)
-		return
+func budgetAlert(providerName string, spendUSD, thresholdUSD float64) *model.AIBudgetAlert {
+	if thresholdUSD <= 0 || spendUSD < thresholdUSD {
+		return nil
 	}
-	if err == nil && next.AccessToken != token.AccessToken {
-		_ = saveAIProviderToken(string(model.AIProviderCodex), connectionID, next)
-		token = next
+	return &model.AIBudgetAlert{
+		ThresholdUSD: thresholdUSD,
+		SpendUSD:     spendUSD,
+		Message:      fmt.Sprintf("%s spend $%.4f reached the configured $%.4f threshold", providerName, spendUSD, thresholdUSD),
 	}
-	usage, err := ai.FetchCodexUsage(context.Background(), token)
-	if err != nil && ai.IsInvalidSessionError(err) {
-		s.clearProviderSessionForInvalidAuth(connectionID)
-		return
-	}
+}
+
+func (s *Service) refreshLiteLLMWithToken(connectionID string, token ai.OAuthToken) {
+	s.mu.RLock()
+	state := s.providerByConnectionID(connectionID)
+	baseURL := state.BaseURL
+	thresholdUSD := state.BudgetThresholdUSD
+	s.mu.RUnlock()
+	usage, err := ai.FetchLiteLLMUsage(context.Background(), baseURL, token.AccessToken, thresholdUSD)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := s.providerByConnectionID(connectionID)
+	state = s.providerByConnectionID(connectionID)
 	if err != nil {
 		state.Status = model.AIProviderError
 		state.Error = err.Error()
@@ -768,27 +920,25 @@ func (s *Service) refreshCodexWithToken(connectionID string, token ai.OAuthToken
 	s.aiTokens[connectionID] = token
 	state.Status = model.AIProviderReady
 	state.Error = ""
+	state.LoginFlow = nil
 	state.Plan = usage.Plan
 	state.Windows = usage.Windows
 	state.FetchedAtMS = usage.FetchedAt
-	state.LoginFlow = nil
+	state.BudgetAlert = budgetAlert(state.Name, usage.SpendUSD, thresholdUSD)
 	s.upsertProvider(state)
 }
 
-func (s *Service) refreshClaudeWithToken(connectionID string, token ai.OAuthToken) {
-	next, err := ai.RefreshToken(context.Background(), ai.ClaudeConfig, token)
+func (s *Service) refreshOAuthProviderWithToken(connectionID string, token ai.OAuthToken, facade oauthProviderFacade) {
+	nextToken, usage, err := facade.Refresh(context.Background(), token)
 	if err != nil && ai.IsInvalidSessionError(err) {
 		s.clearProviderSessionForInvalidAuth(connectionID)
 		return
 	}
-	if err == nil && next.AccessToken != token.AccessToken {
-		_ = saveAIProviderToken(string(model.AIProviderClaude), connectionID, next)
-		token = next
-	}
-	usage, err := ai.FetchClaudeUsage(context.Background(), token)
-	if err != nil && ai.IsInvalidSessionError(err) {
-		s.clearProviderSessionForInvalidAuth(connectionID)
-		return
+	if nextToken != token && strings.TrimSpace(nextToken.AccessToken) != "" {
+		_ = saveAIProviderToken(string(facade.strategy.ID()), connectionID, nextToken)
+		s.mu.Lock()
+		s.aiTokens[connectionID] = nextToken
+		s.mu.Unlock()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -799,13 +949,18 @@ func (s *Service) refreshClaudeWithToken(connectionID string, token ai.OAuthToke
 		s.upsertProvider(state)
 		return
 	}
-	s.aiTokens[connectionID] = token
+	s.aiTokens[connectionID] = nextToken
 	state.Status = model.AIProviderReady
 	state.Error = ""
+	state.LoginFlow = nil
 	state.Plan = usage.Plan
 	state.Windows = usage.Windows
 	state.FetchedAtMS = usage.FetchedAt
-	state.LoginFlow = nil
+	if usage.HasSpendUSD {
+		state.BudgetAlert = budgetAlert(state.Name, usage.SpendUSD, state.BudgetThresholdUSD)
+	} else {
+		state.BudgetAlert = nil
+	}
 	s.upsertProvider(state)
 }
 
@@ -830,10 +985,14 @@ func (s *Service) RefreshAIProviderUsage(connectionID string) error {
 	switch state.ProviderID {
 	case model.AIProviderCopilot:
 		go s.refreshCopilotWithToken(connectionID, token.AccessToken)
-	case model.AIProviderCodex:
-		go s.refreshCodexWithToken(connectionID, token)
-	case model.AIProviderClaude:
-		go s.refreshClaudeWithToken(connectionID, token)
+	case model.AIProviderCodex, model.AIProviderClaude:
+		facade, ok := newOAuthProviderFacade(state.ProviderID)
+		if !ok {
+			return errors.New("unsupported provider")
+		}
+		go s.refreshOAuthProviderWithToken(connectionID, token, facade)
+	case model.AIProviderLiteLLM:
+		go s.refreshLiteLLMWithToken(connectionID, token)
 	default:
 		return errors.New("unsupported provider")
 	}

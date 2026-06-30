@@ -10,6 +10,8 @@
   --accent-soft: rgba(37, 99, 235, 0.12);
   --danger: #c62541;
   --danger-soft: rgba(198, 37, 65, 0.14);
+  --warning: #b45309;
+  --warning-soft: rgba(245, 158, 11, 0.18);
   --ring: rgba(37, 99, 235, 0.4);
 }
 
@@ -25,6 +27,8 @@
     --accent-soft: rgba(96, 165, 250, 0.16);
     --danger: #f87171;
     --danger-soft: rgba(248, 113, 113, 0.16);
+    --warning: #fbbf24;
+    --warning-soft: rgba(251, 191, 36, 0.2);
     --ring: rgba(96, 165, 250, 0.48);
   }
 }
@@ -150,6 +154,15 @@ a:focus-visible {
   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
   background: var(--danger-soft);
   color: var(--danger);
+  border-radius: 12px;
+  padding: 10px;
+  font-size: 0.86rem;
+}
+
+.warning-banner {
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  background: var(--warning-soft);
+  color: var(--warning);
   border-radius: 12px;
   padding: 10px;
   font-size: 0.86rem;
@@ -337,6 +350,11 @@ progress {
 .provider-add-row .select-input {
   min-width: 220px;
   flex: 1 1 220px;
+}
+
+.provider-add-row .text-input {
+  min-width: 180px;
+  flex: 1 1 180px;
 }
 
 .provider-window {

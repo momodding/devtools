@@ -5,6 +5,35 @@
 // @ts-ignore: Unused imports
 import { Create as $Create } from "@wailsio/runtime";
 
+export class AIBudgetAlert {
+    "thresholdUsd": number;
+    "spendUsd": number;
+    "message": string;
+
+    /** Creates a new AIBudgetAlert instance. */
+    constructor($$source: Partial<AIBudgetAlert> = {}) {
+        if (!("thresholdUsd" in $$source)) {
+            this["thresholdUsd"] = 0;
+        }
+        if (!("spendUsd" in $$source)) {
+            this["spendUsd"] = 0;
+        }
+        if (!("message" in $$source)) {
+            this["message"] = "";
+        }
+
+        Object.assign(this, $$source);
+    }
+
+    /**
+     * Creates a new AIBudgetAlert instance from a string or object.
+     */
+    static createFrom($$source: any = {}): AIBudgetAlert {
+        let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
+        return new AIBudgetAlert($$parsedSource as Partial<AIBudgetAlert>);
+    }
+}
+
 export enum AIProviderID {
     /**
      * The Go zero value for the underlying type of the enum.
@@ -14,6 +43,7 @@ export enum AIProviderID {
     AIProviderCopilot = "copilot",
     AIProviderCodex = "codex",
     AIProviderClaude = "claude",
+    AIProviderLiteLLM = "litellm",
 };
 
 export class AIProviderLoginFlow {
@@ -53,6 +83,7 @@ export enum AIProviderLoginMethod {
 
     AIProviderLoginDevice = "DEVICE_CODE",
     AIProviderLoginOAuth = "OAUTH_CODE_PKCE",
+    AIProviderLoginAPIKey = "API_KEY",
 };
 
 export class AIProviderState {
@@ -65,6 +96,9 @@ export class AIProviderState {
     "windows"?: AIQuotaWindow[];
     "fetchedAtMs"?: number;
     "error"?: string;
+    "baseUrl"?: string;
+    "budgetThresholdUsd"?: number;
+    "budgetAlert"?: AIBudgetAlert | null;
 
     /** Creates a new AIProviderState instance. */
     constructor($$source: Partial<AIProviderState> = {}) {
@@ -90,12 +124,16 @@ export class AIProviderState {
     static createFrom($$source: any = {}): AIProviderState {
         const $$createField5_0 = $$createType1;
         const $$createField6_0 = $$createType3;
+        const $$createField11_0 = $$createType5;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("loginFlow" in $$parsedSource) {
             $$parsedSource["loginFlow"] = $$createField5_0($$parsedSource["loginFlow"]);
         }
         if ("windows" in $$parsedSource) {
             $$parsedSource["windows"] = $$createField6_0($$parsedSource["windows"]);
+        }
+        if ("budgetAlert" in $$parsedSource) {
+            $$parsedSource["budgetAlert"] = $$createField11_0($$parsedSource["budgetAlert"]);
         }
         return new AIProviderState($$parsedSource as Partial<AIProviderState>);
     }
@@ -118,6 +156,7 @@ export enum AIProviderStatus {
 export class AIQuotaWindow {
     "key": string;
     "label": string;
+    "unit"?: string;
     "used": number;
     "total": number;
     "remaining": number;
@@ -337,8 +376,8 @@ export class CopilotState {
      * Creates a new CopilotState instance from a string or object.
      */
     static createFrom($$source: any = {}): CopilotState {
-        const $$createField1_0 = $$createType5;
-        const $$createField2_0 = $$createType7;
+        const $$createField1_0 = $$createType7;
+        const $$createField2_0 = $$createType9;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("flow" in $$parsedSource) {
             $$parsedSource["flow"] = $$createField1_0($$parsedSource["flow"]);
@@ -445,7 +484,7 @@ export class SshRuntimeStatus {
      * Creates a new SshRuntimeStatus instance from a string or object.
      */
     static createFrom($$source: any = {}): SshRuntimeStatus {
-        const $$createField1_0 = $$createType8;
+        const $$createField1_0 = $$createType10;
         let $$parsedSource = typeof $$source === 'string' ? JSON.parse($$source) : $$source;
         if ("missing" in $$parsedSource) {
             $$parsedSource["missing"] = $$createField1_0($$parsedSource["missing"]);
@@ -514,8 +553,10 @@ const $$createType0 = AIProviderLoginFlow.createFrom;
 const $$createType1 = $Create.Nullable($$createType0);
 const $$createType2 = AIQuotaWindow.createFrom;
 const $$createType3 = $Create.Array($$createType2);
-const $$createType4 = CopilotDeviceFlow.createFrom;
+const $$createType4 = AIBudgetAlert.createFrom;
 const $$createType5 = $Create.Nullable($$createType4);
-const $$createType6 = CopilotQuota.createFrom;
+const $$createType6 = CopilotDeviceFlow.createFrom;
 const $$createType7 = $Create.Nullable($$createType6);
-const $$createType8 = $Create.Array($Create.Any);
+const $$createType8 = CopilotQuota.createFrom;
+const $$createType9 = $Create.Nullable($$createType8);
+const $$createType10 = $Create.Array($Create.Any);

@@ -21,12 +21,24 @@ export function AddAIProvider(provider: string): $CancellablePromise<model$0.AIP
     });
 }
 
+export function AddAIProviderWithBudgetThreshold(provider: string, budgetThresholdUSD: number): $CancellablePromise<model$0.AIProviderState> {
+    return $Call.ByID(149891933, provider, budgetThresholdUSD).then(($result: any) => {
+        return $$createType0($result);
+    });
+}
+
 export function AddAccountFromQRImage(data: string): $CancellablePromise<void> {
     return $Call.ByID(3668901461, data);
 }
 
 export function AddAccountFromURI(uri: string): $CancellablePromise<void> {
     return $Call.ByID(2529058839, uri);
+}
+
+export function AddLiteLLMProvider(baseURL: string, apiKey: string, budgetThresholdUSD: number): $CancellablePromise<model$0.AIProviderState> {
+    return $Call.ByID(2405124086, baseURL, apiKey, budgetThresholdUSD).then(($result: any) => {
+        return $$createType0($result);
+    });
 }
 
 export function CaptureScreenAndAddAccount(): $CancellablePromise<void> {
@@ -67,6 +79,12 @@ export function RefreshCopilot(): $CancellablePromise<void> {
 
 export function RunSshConfig(id: string): $CancellablePromise<void> {
     return $Call.ByID(1126848470, id);
+}
+
+export function SetAIProviderBudgetThreshold(connectionID: string, budgetThresholdUSD: number): $CancellablePromise<model$0.AIProviderState> {
+    return $Call.ByID(1154781640, connectionID, budgetThresholdUSD).then(($result: any) => {
+        return $$createType0($result);
+    });
 }
 
 export function SetCloseAction(action: model$0.CloseAction): $CancellablePromise<void> {

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"devtools-wails/internal/model"
 )
 
 func TestNormalizeWindow(t *testing.T) {
@@ -100,5 +102,58 @@ func TestExchangeCodeClaudeSendsJSONWithState(t *testing.T) {
 	}
 	if got["state"] != "state123" {
 		t.Fatalf("missing state in payload: %#v", got)
+	}
+}
+
+func TestFetchLiteLLMUsageUsesBearerUserKeyAndNoKeyQuery(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/key/info" {
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer user-key" {
+			t.Fatalf("unexpected authorization header: %s", got)
+		}
+		if got := r.URL.Query().Get("key"); got != "" {
+			t.Fatalf("unexpected key query: %s", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"key":"sk-test","info":{"spend":12.5}}`))
+	}))
+	defer ts.Close()
+
+	got, err := FetchLiteLLMUsage(context.Background(), ts.URL, "user-key", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SpendUSD != 12.5 || len(got.Windows) != 1 {
+		t.Fatalf("unexpected usage result: %+v", got)
+	}
+	window := got.Windows[0]
+	if window.Unit != "usd" || window.Used != 12.5 || window.Total != 10 || window.Remaining != 0 || window.UsedPercent != 100 {
+		t.Fatalf("unexpected window: %+v", window)
+	}
+}
+
+func TestNormalizeLiteLLMBaseURLRejectsBadURL(t *testing.T) {
+	for _, raw := range []string{"", "/relative", "ftp://example.com", "https://example.com/path?q=1", "https://example.com/path#frag"} {
+		if _, err := NormalizeLiteLLMBaseURL(raw); err == nil {
+			t.Fatalf("expected error for %q", raw)
+		}
+	}
+}
+func TestNewPKCEProviderStrategyOnlyCodexClaude(t *testing.T) {
+	codex, ok := NewPKCEProviderStrategy(model.AIProviderCodex)
+	if !ok || codex.ID() != model.AIProviderCodex || codex.Config().ClientID == "" {
+		t.Fatalf("unexpected codex strategy: strategy=%#v ok=%v", codex, ok)
+	}
+	claude, ok := NewPKCEProviderStrategy(model.AIProviderClaude)
+	if !ok || claude.ID() != model.AIProviderClaude || claude.Config().ClientID == "" {
+		t.Fatalf("unexpected claude strategy: strategy=%#v ok=%v", claude, ok)
+	}
+	if got, ok := NewPKCEProviderStrategy(model.AIProviderCopilot); ok || got != nil {
+		t.Fatalf("expected no copilot strategy, got strategy=%#v ok=%v", got, ok)
+	}
+	if got, ok := NewPKCEProviderStrategy(model.AIProviderLiteLLM); ok || got != nil {
+		t.Fatalf("expected no litellm strategy, got strategy=%#v ok=%v", got, ok)
 	}
 }

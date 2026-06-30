@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AddAccountFromQRImage,
   AddAccountFromURI,
-  AddAIProvider,
+  AddAIProviderWithBudgetThreshold,
+  AddLiteLLMProvider,
   CaptureScreenAndAddAccount,
   CompleteAIProviderLogin,
   CopyTotpCode,
@@ -12,6 +13,7 @@ import {
   OpenExternalURL,
   RefreshAIProviderUsage,
   RunSshConfig,
+  SetAIProviderBudgetThreshold,
   SetCloseAction,
   SetLaunchAtLogin,
   SignOutAIProvider,
@@ -43,6 +45,10 @@ const tabs: Array<{ key: Tab; label: string }> = [
 
 const initialSshDraft: SshDraft = { name: '', host: '', user: '', port: 22, password: '', identityFile: '', identityPassphrase: '' }
 
+const formatWindowValue = (window: { unit?: string }, value: number) =>
+  window.unit === 'usd' ? `$${value.toFixed(4)}` : `${value}`
+const formatBudgetThreshold = (value?: number) => value && value > 0 ? `$${value.toFixed(4)}` : '-'
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('totp')
   const [snap, setSnap] = useState<AppSnapshot>()
@@ -53,7 +59,12 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [callbackByProvider, setCallbackByProvider] = useState<Record<string, string>>({})
   const [addProviderID, setAddProviderID] = useState('')
-
+  const [newProviderThresholdUSD, setNewProviderThresholdUSD] = useState('')
+  const [litellmBaseURL, setLiteLLMBaseURL] = useState('')
+  const [litellmAPIKey, setLiteLLMAPIKey] = useState('')
+  const [litellmThresholdUSD, setLiteLLMThresholdUSD] = useState('10')
+  const [thresholdDraftByProvider, setThresholdDraftByProvider] = useState<Record<string, string>>({})
+  const [announcedBudgetAlerts, setAnnouncedBudgetAlerts] = useState<Record<string, string>>({})
   const runAction = useCallback(async (label: string, fn: () => Promise<void>) => {
     setBusy(true)
     setStatus(label)
@@ -101,6 +112,21 @@ export default function App() {
       setAddProviderID(addableProviders[0].id)
     }
   }, [addProviderID, addableProviders])
+
+  const addingLiteLLM = addProviderID === 'litellm'
+
+  useEffect(() => {
+    const provider = providers.find((item) => item.budgetAlert)
+    if (!provider?.budgetAlert) return
+    const key = `${provider.id}:${provider.fetchedAtMs ?? 0}:${provider.budgetAlert.thresholdUsd}`
+    if (announcedBudgetAlerts[key]) return
+    setStatus(provider.budgetAlert.message)
+    setAnnouncedBudgetAlerts((prev) => (
+      prev[key]
+        ? prev
+        : { ...prev, [key]: provider.budgetAlert!.message }
+    ))
+  }, [announcedBudgetAlerts, providers])
 
   const copyText = useCallback(async (text: string) => {
     if (!text) return
@@ -280,12 +306,54 @@ export default function App() {
                   <option key={provider.id} value={provider.id}>{provider.name}</option>
                 ))}
               </select>
+              {addingLiteLLM ? (
+                <>
+                  <input
+                    className="text-input"
+                    placeholder="LiteLLM base URL"
+                    value={litellmBaseURL}
+                    onChange={(event) => setLiteLLMBaseURL(event.target.value)}
+                  />
+                  <input
+                    className="text-input"
+                    type="password"
+                    placeholder="LiteLLM user API key"
+                    value={litellmAPIKey}
+                    onChange={(event) => setLiteLLMAPIKey(event.target.value)}
+                  />
+                  <input
+                    className="text-input"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    placeholder="Budget threshold USD"
+                    value={litellmThresholdUSD}
+                    onChange={(event) => setLiteLLMThresholdUSD(event.target.value)}
+                  />
+                </>
+              ) : (
+                <input
+                  className="text-input"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Budget threshold USD (optional)"
+                  value={newProviderThresholdUSD}
+                  onChange={(event) => setNewProviderThresholdUSD(event.target.value)}
+                />
+              )}
               <button
                 className="btn"
                 type="button"
-                disabled={busy || !addProviderID}
+                disabled={busy || !addProviderID || (addingLiteLLM && (!litellmBaseURL.trim() || !litellmAPIKey.trim() || !(Number(litellmThresholdUSD) > 0)))}
                 onClick={() => runAction('Adding AI provider', async () => {
-                  await AddAIProvider(addProviderID)
+                  if (addingLiteLLM) {
+                    await AddLiteLLMProvider(litellmBaseURL.trim(), litellmAPIKey.trim(), Number(litellmThresholdUSD))
+                    setLiteLLMAPIKey('')
+                  } else {
+                    await AddAIProviderWithBudgetThreshold(addProviderID, Number(newProviderThresholdUSD || 0))
+                    setNewProviderThresholdUSD('')
+                  }
                   await refresh()
                 })}
               >
@@ -294,42 +362,85 @@ export default function App() {
             </div>
             {providers.map((provider) => {
               const isCopilot = provider.providerId === 'copilot'
+              const isLiteLLM = provider.providerId === 'litellm'
               const flow = provider.loginFlow
               const canSignOut = provider.status === AIProviderStatus.AIProviderReady || provider.status === AIProviderStatus.AIProviderFetching
               const removeOrSignOutLabel = canSignOut ? 'Sign Out' : 'Remove'
               const removeOrSignOutAction = canSignOut ? 'Signing out' : 'Removing'
+              const hasThresholdDraft = Object.prototype.hasOwnProperty.call(thresholdDraftByProvider, provider.id)
+              const thresholdInput = hasThresholdDraft ? thresholdDraftByProvider[provider.id] : (provider.budgetThresholdUsd ? String(provider.budgetThresholdUsd) : '')
+              const thresholdValue = Number(thresholdInput.trim() || 0)
+              const thresholdInvalid = !Number.isFinite(thresholdValue) || thresholdValue < 0
+              const currentThreshold = provider.budgetThresholdUsd || 0
+              const thresholdUnchanged = !thresholdInvalid && thresholdValue === currentThreshold
               return (
                 <article className="card provider-card" key={provider.id}>
                   <div className="card-head">
                     <div>
                       <h3>{provider.name}</h3>
                       <p>{provider.plan || '-'}</p>
+                      <p>Budget threshold: {formatBudgetThreshold(provider.budgetThresholdUsd)}</p>
                     </div>
                     <div className="timer-pill">{provider.status}</div>
                   </div>
 
-                  {(provider.windows ?? []).map((window) => (
-                    <div className="provider-window" key={`${provider.id}-${window.key}`}>
-                      <div className="provider-window-head">
-                        <strong>{window.label}</strong>
-                        <span>{window.usedPercent.toFixed(2)}% used</span>
+                  {provider.budgetAlert && <div className="warning-banner" role="alert">{provider.budgetAlert.message}</div>}
+
+                  {(provider.windows ?? []).map((window) => {
+                    const usedValue = formatWindowValue(window, window.used)
+                    const totalValue = formatWindowValue(window, window.total)
+                    const remainingValue = formatWindowValue(window, window.remaining)
+                    const unknownUsageText = window.unit === 'usd' ? `${usedValue} spent` : `${window.remainingPercent.toFixed(2)}% remaining`
+                    return (
+                      <div className="provider-window" key={`${provider.id}-${window.key}`}>
+                        <div className="provider-window-head">
+                          <strong>{window.label}</strong>
+                          <span>{window.total > 0 ? `${window.usedPercent.toFixed(2)}% used` : unknownUsageText}</span>
+                        </div>
+                        <p>
+                          {window.unlimited
+                            ? 'Unlimited'
+                            : window.total > 0
+                              ? `${usedValue}/${totalValue} used · ${remainingValue} remaining`
+                              : unknownUsageText}
+                        </p>
+                        <progress max={100} value={window.usedPercent} />
+                        <div className="provider-window-meta">
+                          <span>{window.total > 0 ? `${window.remainingPercent.toFixed(2)}% remaining` : unknownUsageText}</span>
+                          <span>{window.resetAtIso ? `Reset: ${window.resetAtIso}` : 'Reset: -'}</span>
+                        </div>
                       </div>
-                      <p>
-                        {window.unlimited
-                          ? 'Unlimited'
-                          : window.total > 0
-                            ? `${window.used}/${window.total} used · ${window.remaining} remaining`
-                            : `${window.remainingPercent.toFixed(2)}% remaining`}
-                      </p>
-                      <progress max={100} value={window.usedPercent} />
-                      <div className="provider-window-meta">
-                        <span>{window.remainingPercent.toFixed(2)}% remaining</span>
-                        <span>{window.resetAtIso ? `Reset: ${window.resetAtIso}` : 'Reset: -'}</span>
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
 
                   {(provider.windows ?? []).length === 0 && <div className="empty-state">No usage snapshot yet.</div>}
+
+                  <div className="provider-oauth">
+                    <input
+                      className="text-input"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={thresholdInput}
+                      onChange={(event) => setThresholdDraftByProvider((prev) => ({ ...prev, [provider.id]: event.target.value }))}
+                    />
+                    <button
+                      className="btn ghost"
+                      type="button"
+                      disabled={busy || thresholdInvalid || thresholdUnchanged}
+                      onClick={() => runAction(`Saving ${provider.name} budget`, async () => {
+                        await SetAIProviderBudgetThreshold(provider.id, Number((thresholdDraftByProvider[provider.id] || '').trim() || 0))
+                        setThresholdDraftByProvider((prev) => {
+                          const next = { ...prev }
+                          delete next[provider.id]
+                          return next
+                        })
+                        await refresh()
+                      })}
+                    >
+                      Save Budget
+                    </button>
+                  </div>
 
                   {flow && flow.userCode && (
                     <article className="card">
@@ -381,7 +492,7 @@ export default function App() {
                   )}
 
                   <div className="row-actions">
-                    {!canSignOut && (
+                    {!canSignOut && !isLiteLLM && (
                       <button
                         className="btn"
                         type="button"
